@@ -50,6 +50,14 @@ YOUTUBE_NEXT_BUTTON_ID = "next-button"
 YOUTUBE_RADIO_BUTTON_XPATH = "//*[@id=\"radioLabel\"]"
 YOUTUBE_DONE_BUTTON_ID = "done-button"
 
+# YouTube Studio scheduling (visibility step of the upload dialog)
+YOUTUBE_SCHEDULE_EXPAND_IDS = ["second-container-expand-button", "schedule-radio-button"]
+YOUTUBE_SCHEDULER_TAG = "ytcp-visibility-scheduler"
+YOUTUBE_DATEPICKER_TRIGGER_ID = "datepicker-trigger"
+YOUTUBE_DATE_INPUT_CSS = "ytcp-date-picker tp-yt-paper-input input"
+YOUTUBE_TIME_INPUT_CSS = "ytcp-visibility-scheduler ytcp-datetime-picker form input"
+YOUTUBE_UPLOAD_PROGRESS_CSS = "ytcp-video-upload-progress .progress-label"
+
 # Amazon Section (AFM)$
 AMAZON_PRODUCT_TITLE_ID = "productTitle"
 AMAZON_FEATURE_BULLETS_ID = "feature-bullets"

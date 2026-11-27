@@ -3,6 +3,8 @@ import base64
 import json
 import time
 import os
+import random
+import shutil
 import requests
 import assemblyai as aai
 
@@ -22,14 +24,32 @@ from selenium import webdriver
 from moviepy.video.fx.all import crop
 from moviepy.config import change_settings
 from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
+from selenium.common.exceptions import ElementClickInterceptedException
 from selenium.webdriver.firefox.service import Service
 from selenium.webdriver.firefox.options import Options
 from moviepy.video.tools.subtitles import SubtitlesClip
 from webdriver_manager.firefox import GeckoDriverManager
 from datetime import datetime
+import numpy as np
+from PIL import Image
+
+# MoviePy 1.x resizes with Image.ANTIALIAS, which Pillow 10 removed (renamed LANCZOS).
+if not hasattr(Image, "ANTIALIAS"):
+    Image.ANTIALIAS = Image.LANCZOS
 
 # Set ImageMagick Path
 change_settings({"IMAGEMAGICK_BINARY": get_imagemagick_path()})
+
+
+# Pixabay photos with these tags never fit a tech channel (e.g. "monitor"
+# matching monitor lizards, "tablet" matching pills).
+PIXABAY_BLOCKED_TAGS = {
+    "animal", "animals", "lizard", "reptile", "monitor lizard", "dog", "cat",
+    "bird", "insect", "snake", "wildlife", "zoo", "pills", "pill", "medicine",
+    "medication", "drug", "drugs", "capsule", "capsules", "syringe", "weapon",
+    "gun", "knife", "blood", "anatomy", "nude", "bikini", "lingerie",
+}
 
 
 class YouTube:
@@ -54,6 +74,7 @@ class YouTube:
         fp_profile_path: str,
         niche: str,
         language: str,
+        launch_browser: bool = True,
     ) -> None:
         """
         Constructor for YouTube Class.
@@ -64,6 +85,8 @@ class YouTube:
             fp_profile_path (str): Path to the firefox profile that is logged into the specificed YouTube Account.
             niche (str): The niche of the provided YouTube Channel.
             language (str): The language of the Automation.
+            launch_browser (bool): Open Firefox now. Pass False to only
+                generate videos and call open_browser() before uploading.
 
         Returns:
             None
@@ -75,18 +98,30 @@ class YouTube:
         self._language: str = language
 
         self.images = []
+        self._used_pixabay_ids = set()
+        self.facts = []
 
+        if not os.path.isdir(self._fp_profile_path):
+            raise ValueError(
+                f"Firefox profile path does not exist or is not a directory: {self._fp_profile_path}"
+            )
+
+        if launch_browser:
+            self.open_browser()
+
+    def open_browser(self) -> None:
+        """
+        Starts Firefox with the account's (logged-in) profile.
+
+        Returns:
+            None
+        """
         # Initialize the Firefox profile
         self.options: Options = Options()
 
         # Set headless state of browser
         if get_headless():
             self.options.add_argument("--headless")
-
-        if not os.path.isdir(self._fp_profile_path):
-            raise ValueError(
-                f"Firefox profile path does not exist or is not a directory: {self._fp_profile_path}"
-            )
 
         self.options.add_argument("-profile")
         self.options.add_argument(self._fp_profile_path)
@@ -98,6 +133,9 @@ class YouTube:
         self.browser: webdriver.Firefox = webdriver.Firefox(
             service=self.service, options=self.options
         )
+        # Headless Firefox starts with a tiny window, which switches YouTube
+        # Studio to its narrow layout; use a normal desktop size.
+        self.browser.set_window_size(1920, 1080)
 
     @property
     def niche(self) -> str:
@@ -157,6 +195,15 @@ class YouTube:
             script (str): The script of the video.
         """
         sentence_length = get_script_sentence_length()
+
+        extra = get_script_instructions()
+        if self.facts:
+            extra += (
+                "\n        This is a news story. Use ONLY these facts and do not invent"
+                " any other names, numbers, dates or features:\n        - "
+                + "\n        - ".join(self.facts)
+            )
+
         prompt = f"""
         Generate a script for a video in {sentence_length} sentences, depending on the subject of the video.
 
@@ -175,7 +222,8 @@ class YouTube:
         YOU MUST NOT INCLUDE ANY TYPE OF MARKDOWN OR FORMATTING IN THE SCRIPT, NEVER USE A TITLE.
         YOU MUST WRITE THE SCRIPT IN THE LANGUAGE SPECIFIED IN [LANGUAGE].
         ONLY RETURN THE RAW CONTENT OF THE SCRIPT. DO NOT INCLUDE "VOICEOVER", "NARRATOR" OR SIMILAR INDICATORS OF WHAT SHOULD BE SPOKEN AT THE BEGINNING OF EACH PARAGRAPH OR LINE. YOU MUST NOT MENTION THE PROMPT, OR ANYTHING ABOUT THE SCRIPT ITSELF. ALSO, NEVER TALK ABOUT THE AMOUNT OF PARAGRAPHS OR LINES. JUST WRITE THE SCRIPT
-        
+        {extra}
+
         Subject: {self.subject}
         Language: {self.language}
         """
@@ -193,6 +241,10 @@ class YouTube:
                 warning("Generated Script is too long. Retrying...")
             return self.generate_script()
 
+        outro = get_script_outro()
+        if outro and outro.lower().rstrip(".!") not in completion.lower():
+            completion = completion.rstrip() + " " + outro
+
         self.script = completion
 
         return completion
@@ -208,6 +260,8 @@ class YouTube:
             f"Please generate a YouTube Video Title for the following subject, including hashtags: {self.subject}. Only return the title, nothing else. Limit the title under 100 characters."
         )
 
+        title = title.strip().strip('"').strip("'").strip()
+
         if len(title) > 100:
             if get_verbose():
                 warning("Generated Title is too long. Retrying...")
@@ -216,6 +270,8 @@ class YouTube:
         description = self.generate_response(
             f"Please generate a YouTube Video Description for the following script: {self.script}. Only return the description, nothing else."
         )
+
+        description = description.strip().strip('"').strip()
 
         self.metadata = {"title": title, "description": description}
 
@@ -228,9 +284,45 @@ class YouTube:
         Returns:
             image_prompts (List[str]): Generated List of image prompts.
         """
-        n_prompts = len(self.script) / 3
+        # One image every ~3 seconds of voiceover (6-15 images). The original
+        # len(script) / 3 counted characters, asking for 100+ images.
+        tts_path = getattr(self, "tts_path", None)
+        if tts_path and os.path.exists(tts_path):
+            clip = AudioFileClip(tts_path)
+            n_prompts = int(min(15, max(6, round(clip.duration / 3))))
+            clip.close()
+        else:
+            n_prompts = int(min(15, max(6, len(re.findall(r"[.!?]", self.script)) * 2)))
 
-        prompt = f"""
+        if get_image_provider() == "pixabay":
+            # Stock photo search works best with short keyword queries,
+            # not long descriptive AI image prompts.
+            prompt = f"""
+        Generate {n_prompts} stock photo search queries for a short video.
+        Subject: {self.subject}
+
+        Each query must be 2 to 4 plain English words describing a concrete,
+        photographable scene or object that a stock photo site would have.
+        Show people, devices and places, e.g. "student using laptop",
+        "code on monitor", "smartphone in hand", "robot hand", "data center
+        servers", "team meeting office". Never use abstract words such as
+        AI, intelligence, prediction, analysis, experience, concept or
+        technology on their own. Do not use names, quotes or punctuation.
+        The channel niche is: {self.niche}. Every query must fit that niche.
+
+        The queries are to be returned as a JSON-Array of strings.
+
+        YOU MUST ONLY RETURN THE JSON-ARRAY OF STRINGS.
+        YOU MUST NOT RETURN ANYTHING ELSE.
+
+        Here is an example of a JSON-Array of strings:
+        ["query one", "query two", "query three"]
+
+        For context, here is the full text:
+        {self.script}
+        """
+        else:
+            prompt = f"""
         Generate {n_prompts} Image Prompts for AI Image Generation,
         depending on the subject of a video.
         Subject: {self.subject}
@@ -377,9 +469,106 @@ class YouTube:
                 warning(f"Failed to generate image with Nano Banana 2 API: {str(e)}")
             return None
 
+    def _pixabay_queries(self, prompt: str) -> List[str]:
+        """
+        Builds Pixabay search queries from a prompt, from most to least specific.
+        Pixabay matches all words, so long prompts are reduced to keywords.
+
+        Args:
+            prompt (str): Search term or image prompt
+
+        Returns:
+            queries (List[str]): Distinct queries to try in order
+        """
+        stopwords = {
+            "a", "an", "the", "and", "or", "of", "in", "on", "at", "to", "for",
+            "with", "by", "from", "into", "over", "under", "is", "are", "was",
+            "be", "its", "it", "this", "that", "their", "his", "her", "as",
+            "while", "very", "showing", "depicting", "image", "photo", "picture",
+        }
+        words = [
+            w for w in re.sub(r"[^a-zA-Z0-9 ]", " ", prompt).lower().split()
+            if w not in stopwords and len(w) > 1
+        ]
+
+        # Fall back to generic, on-niche technology searches instead of
+        # single words, which return random photos.
+        candidates = [
+            " ".join(words[:4]),
+            " ".join(words[:3]),
+            " ".join(words[:2]),
+            "person using laptop",
+            "computer code screen",
+            "artificial intelligence robot",
+        ]
+
+        queries = []
+        for query in candidates:
+            query = query.strip()[:100]
+            if query and query not in queries:
+                queries.append(query)
+        return queries
+
+    def generate_image_pixabay(self, prompt: str) -> str:
+        """
+        Downloads a vertical stock photo from Pixabay matching the prompt.
+
+        Args:
+            prompt (str): Search term for the image
+
+        Returns:
+            path (str): The path to the downloaded image.
+        """
+        api_key = get_pixabay_api_key()
+        if not api_key:
+            error("pixabay_api_key is not configured.")
+            return None
+
+        for query in self._pixabay_queries(prompt):
+            print(f"Searching Pixabay for: {query}")
+            try:
+                response = requests.get(
+                    "https://pixabay.com/api/",
+                    params={
+                        "key": api_key,
+                        "q": query,
+                        "image_type": "photo",
+                        "orientation": "vertical",
+                        "safesearch": "true",
+                        "per_page": 30,
+                    },
+                    timeout=30,
+                )
+                response.raise_for_status()
+                hits = [
+                    hit for hit in response.json().get("hits", [])
+                    if hit.get("id") not in self._used_pixabay_ids
+                    and hit.get("largeImageURL")
+                    and not (
+                        {t.strip().lower() for t in str(hit.get("tags", "")).split(",")}
+                        & PIXABAY_BLOCKED_TAGS
+                    )
+                ]
+                if not hits:
+                    continue
+
+                # Pick among the top results so repeated queries vary.
+                hit = random.choice(hits[:5])
+                image = requests.get(hit["largeImageURL"], timeout=60)
+                image.raise_for_status()
+
+                self._used_pixabay_ids.add(hit["id"])
+                return self._persist_image(image.content, "Pixabay")
+            except Exception as e:
+                if get_verbose():
+                    warning(f"Pixabay request failed for '{query}': {str(e)}")
+
+        warning(f"No Pixabay image found for: {prompt}")
+        return None
+
     def generate_image(self, prompt: str) -> str:
         """
-        Generates an AI Image based on the given prompt using Nano Banana 2.
+        Gets an image for the prompt from the configured image provider.
 
         Args:
             prompt (str): Reference for image generation
@@ -387,6 +576,11 @@ class YouTube:
         Returns:
             path (str): The path to the generated image.
         """
+        provider = get_image_provider()
+        if provider == "pixabay":
+            return self.generate_image_pixabay(prompt)
+        if provider != "nanobanana2":
+            warning(f"Unknown image_provider '{provider}', using nanobanana2.")
         return self.generate_image_nanobanana2(prompt)
 
     def generate_script_to_speech(self, tts_instance: TTS) -> str:
@@ -581,7 +775,10 @@ class YouTube:
         # Add downloaded clips over and over until the duration of the audio (max_duration) has been reached
         while tot_dur < max_duration:
             for image_path in self.images:
-                clip = ImageClip(image_path)
+                # Load as plain RGB: mixing RGBA and RGB images makes MoviePy 1.0.3
+                # give RGB clips a 1x1 mask, which blacks out the video once
+                # subtitles are composited on top.
+                clip = ImageClip(np.array(Image.open(image_path).convert("RGB")))
                 clip.duration = req_dur
                 clip = clip.set_fps(30)
 
@@ -617,7 +814,11 @@ class YouTube:
 
         final_clip = concatenate_videoclips(clips)
         final_clip = final_clip.set_fps(30)
-        random_song = choose_random_song()
+        try:
+            random_song = choose_random_song()
+        except Exception:
+            random_song = None
+            warning("No background music found in Songs/, continuing with voiceover only.")
 
         subtitles = None
         try:
@@ -628,17 +829,24 @@ class YouTube:
         except Exception as e:
             warning(f"Failed to generate subtitles, continuing without subtitles: {e}")
 
-        random_song_clip = AudioFileClip(random_song).set_fps(44100)
+        audio_tracks = [tts_clip.set_fps(44100)]
+        if random_song:
+            random_song_clip = AudioFileClip(random_song).set_fps(44100)
 
-        # Turn down volume
-        random_song_clip = random_song_clip.fx(afx.volumex, 0.1)
-        comp_audio = CompositeAudioClip([tts_clip.set_fps(44100), random_song_clip])
+            # Turn down volume
+            random_song_clip = random_song_clip.fx(afx.volumex, 0.1)
+            audio_tracks.append(random_song_clip)
+        comp_audio = CompositeAudioClip(audio_tracks)
 
         final_clip = final_clip.set_audio(comp_audio)
         final_clip = final_clip.set_duration(tts_clip.duration)
 
         if subtitles is not None:
-            final_clip = CompositeVideoClip([final_clip, subtitles])
+            # Subtitle timings can run slightly past the voiceover; cap the
+            # length so the video does not end on black frames.
+            final_clip = CompositeVideoClip([final_clip, subtitles]).set_duration(
+                tts_clip.duration
+            )
 
         final_clip.write_videofile(combined_image_path, threads=threads)
 
@@ -668,7 +876,109 @@ class YouTube:
 
         return cleaned
 
-    def generate_video(self, tts_instance: TTS, topic: str | None = None) -> str:
+    def generate_script_within_duration(self, tts_instance: TTS, max_attempts: int = 5) -> str:
+        """
+        Generates the script and its voiceover. If min/max_video_duration are
+        configured, regenerates the script until the voiceover length fits,
+        keeping the closest attempt if none fits.
+
+        Args:
+            tts_instance (TTS): Instance of TTS Class.
+            max_attempts (int): Maximum number of scripts to try.
+
+        Returns:
+            path (str): Path to the chosen voiceover WAV file.
+        """
+        min_dur, max_dur = get_video_duration_range()
+        best = None  # (distance, script, tts_path, duration)
+
+        for attempt in range(1, max_attempts + 1):
+            self.generate_script()
+            self.generate_script_to_speech(tts_instance)
+
+            if not min_dur and not max_dur:
+                return self.tts_path
+
+            clip = AudioFileClip(self.tts_path)
+            duration = clip.duration
+            clip.close()
+
+            distance = 0.0
+            if min_dur and duration < min_dur:
+                distance = min_dur - duration
+            elif max_dur and duration > max_dur:
+                distance = duration - max_dur
+
+            info(f" => Voiceover attempt {attempt}: {duration:.1f}s (target {min_dur:g}-{max_dur:g}s)")
+
+            if best is None or distance < best[0]:
+                if best is not None and os.path.exists(best[2]):
+                    os.remove(best[2])
+                best = (distance, self.script, self.tts_path, duration)
+            elif os.path.exists(self.tts_path):
+                os.remove(self.tts_path)
+
+            if distance == 0:
+                break
+
+        _, self.script, self.tts_path, duration = best
+        if best[0] > 0:
+            warning(f"No script fit the duration range after {max_attempts} attempts, using the closest ({duration:.1f}s).")
+        else:
+            success(f" => Voiceover length {duration:.1f}s is within range.")
+        return self.tts_path
+
+    def capture_screenshot(self, url: str) -> str:
+        """
+        Takes a vertical screenshot of a web page for use in the video.
+        Uses a fresh, empty Firefox profile so no logged-in account or
+        private data can appear in the screenshot.
+
+        Args:
+            url (str): Page to capture
+
+        Returns:
+            path (str | None): Path to the PNG, or None on failure.
+        """
+        profile_dir = os.path.join(
+            os.path.dirname(os.path.abspath(self._fp_profile_path)), "mpv2-screenshot"
+        )
+        browser = None
+        try:
+            shutil.rmtree(profile_dir, ignore_errors=True)
+            os.makedirs(profile_dir)
+
+            options = Options()
+            options.add_argument("--headless")
+            options.add_argument("-profile")
+            options.add_argument(profile_dir)
+
+            browser = webdriver.Firefox(
+                service=Service(GeckoDriverManager().install()), options=options
+            )
+            browser.set_window_size(1080, 1920)
+            browser.get(url)
+            time.sleep(8)
+
+            path = os.path.join(ROOT_DIR, ".mp", str(uuid4()) + ".png")
+            browser.save_screenshot(path)
+            success(f" => Captured screenshot of {url}")
+            return path
+        except Exception as e:
+            warning(f"Could not capture screenshot of {url}: {e}")
+            return None
+        finally:
+            if browser is not None:
+                browser.quit()
+            shutil.rmtree(profile_dir, ignore_errors=True)
+
+    def generate_video(
+        self,
+        tts_instance: TTS,
+        topic: str | None = None,
+        screenshot_url: str | None = None,
+        facts: List[str] | None = None,
+    ) -> str:
         """
         Generates a YouTube Short based on the provided niche and language.
 
@@ -677,6 +987,10 @@ class YouTube:
             topic (str | None): Optional user-provided topic. When given, the
                 LLM topic generation step is skipped and this topic is used
                 as the subject of the video instead.
+            screenshot_url (str | None): Optional page whose screenshot is
+                shown as the first image of the video.
+            facts (List[str] | None): Optional facts the script must stick to
+                (used for news stories).
 
         Returns:
             path (str): The path to the generated MP4 File.
@@ -690,8 +1004,11 @@ class YouTube:
         else:
             self.generate_topic()
 
-        # Generate the Script
-        self.generate_script()
+        self.facts = list(facts or [])
+
+        # Generate the Script and its voiceover, retrying until the
+        # voiceover fits the configured duration range
+        self.generate_script_within_duration(tts_instance)
 
         # Generate the Metadata
         self.generate_metadata()
@@ -703,8 +1020,11 @@ class YouTube:
         for prompt in self.image_prompts:
             self.generate_image(prompt)
 
-        # Generate the TTS
-        self.generate_script_to_speech(tts_instance)
+        # Show a screenshot of the source / tool page first
+        if screenshot_url:
+            screenshot = self.capture_screenshot(screenshot_url)
+            if screenshot:
+                self.images.insert(0, screenshot)
 
         # Combine everything
         path = self.combine()
@@ -731,9 +1051,131 @@ class YouTube:
 
         return channel_id
 
-    def upload_video(self) -> bool:
+    def _fill_textbox(self, element, text: str) -> None:
+        """
+        Replaces the text of a YouTube Studio textbox using the keyboard.
+        Selenium's clear() sets innerHTML, which Firefox blocks on YouTube
+        Studio (Trusted Types CSP: "Sink type mismatch violation").
+
+        Args:
+            element: The contenteditable textbox
+            text (str): The new text
+        """
+        driver = element.parent
+        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", element)
+        try:
+            element.click()
+        except ElementClickInterceptedException:
+            # A hashtag suggestion list from the previous box covers this one.
+            driver.execute_script("arguments[0].focus();", element)
+        time.sleep(0.5)
+        element.send_keys(Keys.CONTROL, "a")
+        element.send_keys(Keys.BACKSPACE)
+        element.send_keys(text)
+        time.sleep(1)
+
+    def _safe_click(self, element) -> None:
+        """Clicks an element, falling back to a script click when a popup covers it."""
+        try:
+            element.click()
+        except ElementClickInterceptedException:
+            element.parent.execute_script("arguments[0].click();", element)
+
+    def _wait_for_upload(self, driver, timeout: int = 900) -> None:
+        """
+        Waits until the file has finished uploading (status no longer says
+        "Uploading"), so closing the browser does not cancel the upload.
+
+        Args:
+            driver: Selenium driver on the upload dialog
+            timeout (int): Maximum seconds to wait
+        """
+        start = time.time()
+        last = ""
+        while time.time() - start < timeout:
+            labels = driver.find_elements(By.CSS_SELECTOR, YOUTUBE_UPLOAD_PROGRESS_CSS)
+            text = " ".join(label.text for label in labels).strip()
+            if text != last:
+                info(f"\t=> Upload status: {text or '(not shown)'}")
+                last = text
+            if text and "uploading" not in text.lower():
+                return
+            if not labels and time.time() - start > 60:
+                warning("Upload status not found on the page, continuing.")
+                return
+            time.sleep(5)
+        warning("Timed out waiting for the upload to finish.")
+
+    def _schedule_publish(self, driver, publish_at: datetime) -> None:
+        """
+        Selects "Schedule" in the visibility step and sets the publish date
+        and time (in the channel's time zone shown by YouTube Studio).
+        Raises if the scheduler does not show the requested date and time,
+        so the video is left as a private draft instead of being published.
+
+        Args:
+            driver: Selenium driver on the visibility step
+            publish_at (datetime): Local date and time to publish
+        """
+        # The visibility step loads its options a little after it is shown.
+        expand = None
+        deadline = time.time() + 30
+        while expand is None and time.time() < deadline:
+            for element_id in YOUTUBE_SCHEDULE_EXPAND_IDS:
+                found = [e for e in driver.find_elements(By.ID, element_id) if e.is_displayed()]
+                if found:
+                    expand = found[0]
+                    break
+            else:
+                time.sleep(1)
+        if expand is None:
+            raise RuntimeError("Could not find the Schedule option in the visibility step.")
+        expand.click()
+        time.sleep(2)
+
+        lang = str(driver.execute_script("return document.documentElement.lang") or "en").lower()
+        uk_style = lang.startswith("en-gb") or lang.startswith("en-in") or lang.startswith("en-au")
+        if not lang.startswith("en"):
+            warning(f"YouTube Studio language is '{lang}'; scheduling expects English date formats.")
+        date_text = publish_at.strftime("%d %b %Y") if uk_style else publish_at.strftime("%b %d, %Y")
+        time_text = publish_at.strftime("%H:%M") if uk_style else publish_at.strftime("%I:%M %p").lstrip("0")
+
+        scheduler = driver.find_element(By.TAG_NAME, YOUTUBE_SCHEDULER_TAG)
+        scheduler.find_element(By.ID, YOUTUBE_DATEPICKER_TRIGGER_ID).click()
+        time.sleep(1)
+        date_input = [e for e in driver.find_elements(By.CSS_SELECTOR, YOUTUBE_DATE_INPUT_CSS) if e.is_displayed()][0]
+        date_input.send_keys(Keys.CONTROL, "a")
+        date_input.send_keys(date_text)
+        date_input.send_keys(Keys.ENTER)
+        time.sleep(1.5)
+
+        time_input = [e for e in driver.find_elements(By.CSS_SELECTOR, YOUTUBE_TIME_INPUT_CSS) if e.is_displayed()][0]
+        time_input.click()
+        time_input.send_keys(Keys.CONTROL, "a")
+        time_input.send_keys(time_text)
+        time_input.send_keys(Keys.ENTER)
+        time.sleep(1.5)
+
+        shown = " ".join(scheduler.text.split())
+        shown_time = (time_input.get_attribute("value") or "").strip()
+        info(f"\t=> Scheduler shows: {shown} | time field: {shown_time}")
+
+        # Studio separates "12:15" and "AM" with a narrow no-break space (U+202F).
+        normalise = lambda value: "".join(value.lower().split()).lstrip("0")
+        if normalise(shown_time) != normalise(time_text):
+            raise RuntimeError(f"Scheduled time not accepted (wanted {time_text}, got {shown_time!r}).")
+        if str(publish_at.year) not in shown or str(publish_at.day) not in shown:
+            raise RuntimeError(f"Scheduled date not accepted (wanted {date_text}, scheduler shows {shown!r}).")
+        if "time in the future" in " ".join(driver.find_element(By.TAG_NAME, "body").text.lower().split()):
+            raise RuntimeError("YouTube says the scheduled time is not in the future.")
+
+    def upload_video(self, publish_at: datetime | None = None) -> bool:
         """
         Uploads the video to YouTube.
+
+        Args:
+            publish_at (datetime | None): Schedule the video to go public at
+                this local time. When None, the original visibility choice is used.
 
         Returns:
             success (bool): Whether the upload was successful or not.
@@ -766,20 +1208,14 @@ class YouTube:
             if verbose:
                 info("\t=> Setting title...")
 
-            title_el.click()
-            time.sleep(1)
-            title_el.clear()
-            title_el.send_keys(self.metadata["title"])
+            self._fill_textbox(title_el, self.metadata["title"])
 
             if verbose:
                 info("\t=> Setting description...")
 
             # Set description
             time.sleep(10)
-            description_el.click()
-            time.sleep(0.5)
-            description_el.clear()
-            description_el.send_keys(self.metadata["description"])
+            self._fill_textbox(description_el, self.metadata["description"])
 
             time.sleep(0.5)
 
@@ -795,9 +1231,9 @@ class YouTube:
             )
 
             if not get_is_for_kids():
-                is_not_for_kids_checkbox.click()
+                self._safe_click(is_not_for_kids_checkbox)
             else:
-                is_for_kids_checkbox.click()
+                self._safe_click(is_for_kids_checkbox)
 
             time.sleep(0.5)
 
@@ -806,13 +1242,14 @@ class YouTube:
                 info("\t=> Clicking next...")
 
             next_button = driver.find_element(By.ID, YOUTUBE_NEXT_BUTTON_ID)
-            next_button.click()
+            self._safe_click(next_button)
+            time.sleep(2)
 
             # Click next again
             if verbose:
                 info("\t=> Clicking next again...")
             next_button = driver.find_element(By.ID, YOUTUBE_NEXT_BUTTON_ID)
-            next_button.click()
+            self._safe_click(next_button)
 
             # Wait for 2 seconds
             time.sleep(2)
@@ -821,21 +1258,29 @@ class YouTube:
             if verbose:
                 info("\t=> Clicking next again...")
             next_button = driver.find_element(By.ID, YOUTUBE_NEXT_BUTTON_ID)
-            next_button.click()
+            self._safe_click(next_button)
+            time.sleep(2)
 
-            # Set as unlisted
-            if verbose:
-                info("\t=> Setting as unlisted...")
+            if publish_at is not None:
+                info(f"\t=> Scheduling for {publish_at.strftime('%Y-%m-%d %H:%M')}...")
+                self._schedule_publish(driver, publish_at)
+            else:
+                # Set as unlisted
+                if verbose:
+                    info("\t=> Setting as unlisted...")
 
-            radio_button = driver.find_elements(By.XPATH, YOUTUBE_RADIO_BUTTON_XPATH)
-            radio_button[2].click()
+                radio_button = driver.find_elements(By.XPATH, YOUTUBE_RADIO_BUTTON_XPATH)
+                radio_button[2].click()
+
+            # Make sure the file finished uploading before closing the dialog
+            self._wait_for_upload(driver)
 
             if verbose:
                 info("\t=> Clicking done button...")
 
             # Click done button
             done_button = driver.find_element(By.ID, YOUTUBE_DONE_BUTTON_ID)
-            done_button.click()
+            self._safe_click(done_button)
 
             # Wait for 2 seconds
             time.sleep(2)
@@ -872,6 +1317,7 @@ class YouTube:
                     "description": self.metadata["description"],
                     "url": url,
                     "date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "scheduled_for": publish_at.strftime("%Y-%m-%d %H:%M") if publish_at else None,
                 }
             )
 
@@ -879,7 +1325,16 @@ class YouTube:
             driver.quit()
 
             return True
-        except:
+        except Exception as e:
+            error(f"YouTube upload failed: {e}")
+            try:
+                logs_dir = os.path.join(ROOT_DIR, "logs")
+                os.makedirs(logs_dir, exist_ok=True)
+                shot = os.path.join(logs_dir, f"upload-error-{datetime.now():%Y%m%d-%H%M%S}.png")
+                self.browser.save_screenshot(shot)
+                info(f"Saved a screenshot of the failed step to {shot}")
+            except Exception:
+                pass
             self.browser.quit()
             return False
 

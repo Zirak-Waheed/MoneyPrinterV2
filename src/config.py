@@ -99,6 +99,111 @@ def get_twitter_language() -> str:
     with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
         return json.load(file)["twitter_language"]
 
+def get_image_provider() -> str:
+    """
+    Gets the image provider used for YouTube Shorts visuals.
+
+    Returns:
+        provider (str): "nanobanana2" (AI-generated) or "pixabay" (stock photos)
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        return str(json.load(file).get("image_provider", "nanobanana2")).strip().lower()
+
+def get_pixabay_api_key() -> str:
+    """
+    Gets the Pixabay API key.
+
+    Returns:
+        key (str): API key
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        configured = json.load(file).get("pixabay_api_key", "")
+        return configured or os.environ.get("PIXABAY_API_KEY", "")
+
+def get_gemini_api_key() -> str:
+    """
+    Gets the Gemini API key used for text tasks (news selection).
+    Falls back to nanobanana2_api_key, then the GEMINI_API_KEY env variable.
+
+    Returns:
+        key (str): API key
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        config_json = json.load(file)
+        return (
+            config_json.get("gemini_api_key", "")
+            or config_json.get("nanobanana2_api_key", "")
+            or os.environ.get("GEMINI_API_KEY", "")
+        )
+
+def get_text_provider() -> str:
+    """
+    Gets the provider for script/title/description/search-term generation.
+
+    Returns:
+        provider (str): "ollama" (default) or "gemini" (falls back to Ollama)
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        return str(json.load(file).get("text_provider", "ollama")).strip().lower()
+
+def get_gemini_text_model() -> str:
+    """
+    Gets the Gemini text model used for news selection.
+
+    Returns:
+        model (str): Model name
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        return json.load(file).get("gemini_text_model", "gemini-3.5-flash-lite")
+
+DEFAULT_NEWS_FEEDS = [
+    "https://techcrunch.com/category/artificial-intelligence/feed/",
+    "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml",
+    "https://arstechnica.com/ai/feed/",
+    "https://openai.com/news/rss.xml",
+    "https://blog.google/technology/ai/rss/",
+]
+
+def get_news_feeds() -> list:
+    """
+    Gets the RSS/Atom feeds that AI news stories are picked from.
+
+    Returns:
+        feeds (list): Feed URLs
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        return json.load(file).get("news_feeds") or DEFAULT_NEWS_FEEDS
+
+def get_topics_file() -> str:
+    """
+    Gets the path of the topic queue file (relative to the project root).
+
+    Returns:
+        path (str): Topics file path
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        return json.load(file).get("topics_file", "topics.txt")
+
+def get_script_instructions() -> str:
+    """
+    Gets extra instructions added to every script prompt (audience, hook, CTA).
+
+    Returns:
+        instructions (str): Extra prompt text, empty if not configured
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        return str(json.load(file).get("script_instructions", "")).strip()
+
+def get_script_outro() -> str:
+    """
+    Gets a closing line appended to every script, e.g. a call to action.
+
+    Returns:
+        outro (str): Closing sentence, empty if not configured
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        return str(json.load(file).get("script_outro", "")).strip()
+
 def get_nanobanana2_api_base_url() -> str:
     """
     Gets the Nano Banana 2 (Gemini image) API base URL.
@@ -324,6 +429,21 @@ def get_imagemagick_path() -> str:
     """
     with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
         return json.load(file)["imagemagick_path"]
+
+def get_video_duration_range() -> tuple:
+    """
+    Gets the allowed voiceover duration range for YouTube Shorts, in seconds.
+    0 means no limit on that side.
+
+    Returns:
+        range (tuple): (min_seconds, max_seconds)
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        config_json = json.load(file)
+        return (
+            float(config_json.get("min_video_duration", 0) or 0),
+            float(config_json.get("max_video_duration", 0) or 0),
+        )
 
 def get_script_sentence_length() -> int:
     """

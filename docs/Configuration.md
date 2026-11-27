@@ -14,6 +14,10 @@ All your configurations will be in a file in the root directory, called `config.
 - `nanobanana2_api_key`: `string` - API key for Nano Banana 2 (Gemini image API). If empty, MPV2 falls back to environment variable `GEMINI_API_KEY`.
 - `nanobanana2_model`: `string` - Nano Banana 2 model name (default: `gemini-3.1-flash-image-preview`).
 - `nanobanana2_aspect_ratio`: `string` - Aspect ratio for generated images (default: `9:16`).
+- `image_provider`: `string` - Where YouTube Shorts visuals come from. Default is `nanobanana2`. Options:
+    * `nanobanana2` - AI-generated images via the Gemini image API (needs `nanobanana2_api_key`)
+    * `pixabay` - free vertical stock photos from Pixabay (needs `pixabay_api_key`)
+- `pixabay_api_key`: `string` - Your Pixabay API key, used when `image_provider` is `pixabay`. Get yours from [here](https://pixabay.com/api/docs/). If empty, MPV2 falls back to environment variable `PIXABAY_API_KEY`.
 - `threads`: `number` - The amount of threads that will be used to execute operations, e.g. writing to a file using MoviePy.
 - `is_for_kids`: `boolean` - If `true`, the application will upload the video to YouTube Shorts as a video for kids.
 - `google_maps_scraper`: `string` - The URL to the Google Maps scraper. This will be used to scrape Google Maps for local businesses. It is recommended to use the default value.
@@ -38,6 +42,13 @@ All your configurations will be in a file in the root directory, called `config.
 - `font`: `string` - The font that will be used to generate images. This should be a `.ttf` file in the `fonts/` directory.
 - `imagemagick_path`: `string` - The path to the ImageMagick binary. This is used by MoviePy to manipulate images. Install ImageMagick from [here](https://imagemagick.org/script/download.php) and set the path to the `magick.exe` on Windows, or on Linux/MacOS the path to `convert` (usually /usr/bin/convert).
 - `script_sentence_length`: `number` - The number of sentences in the generated video script (default: `4`).
+- `script_instructions`: `string` - Extra instructions added to every YouTube script prompt, e.g. target audience, hook and call to action (default: empty).
+- `script_outro`: `string` - A closing sentence appended to every YouTube script if the model left it out, e.g. `Follow for daily AI tips.` (default: empty).
+- `topics_file`: `string` - Topic queue for scheduled Shorts, relative to the project root (default: `topics.txt`). One topic per line, `#` starts a comment, and `topic | https://url` also shows a screenshot of that page in the video. Used topics are removed from the file and logged in `.mp/used_topics.json`.
+- `text_provider`: `string` - Who writes scripts, titles, descriptions and image search terms: `ollama` (default, local) or `gemini` (Gemini free text tier via `gemini_text_model`, falling back to Ollama when Gemini is unavailable).
+- `gemini_text_model`: `string` - Gemini text model used to pick AI news stories (default: `gemini-3.5-flash-lite`, available on the free tier). Uses `gemini_api_key`, then `nanobanana2_api_key`, then `GEMINI_API_KEY`. If Gemini is unavailable, the local Ollama model is used.
+- `news_feeds`: `string[]` - Optional RSS/Atom feeds that AI news stories are picked from. Defaults to TechCrunch AI, The Verge AI, Ars Technica AI, the OpenAI news feed and the Google AI blog.
+- `min_video_duration` / `max_video_duration`: `number` - Allowed voiceover length in seconds for YouTube Shorts (default: `0`, no limit). When set, MPV2 regenerates the script (up to 5 attempts) until the voiceover fits, then uses the closest attempt.
 - `post_bridge`: `object`:
     - `enabled`: `boolean` - Enables Post Bridge cross-posting after successful YouTube uploads.
     - `api_key`: `string` - Your Post Bridge API key. If empty, MPV2 falls back to `POST_BRIDGE_API_KEY`.
@@ -59,6 +70,8 @@ All your configurations will be in a file in the root directory, called `config.
   "nanobanana2_api_key": "",
   "nanobanana2_model": "gemini-3.1-flash-image-preview",
   "nanobanana2_aspect_ratio": "9:16",
+  "image_provider": "nanobanana2",
+  "pixabay_api_key": "",
   "threads": 2,
   "zip_url": "",
   "is_for_kids": false,
@@ -82,6 +95,13 @@ All your configurations will be in a file in the root directory, called `config.
   "font": "bold_font.ttf",
   "imagemagick_path": "Path to magick.exe or on linux/macOS just /usr/bin/convert",
   "script_sentence_length": 4,
+  "min_video_duration": 0,
+  "max_video_duration": 0,
+  "script_instructions": "",
+  "script_outro": "",
+  "topics_file": "topics.txt",
+  "text_provider": "ollama",
+  "gemini_text_model": "gemini-3.5-flash-lite",
   "post_bridge": {
     "enabled": false,
     "api_key": "",
@@ -95,6 +115,7 @@ All your configurations will be in a file in the root directory, called `config.
 ## Environment Variable Fallbacks
 
 - `GEMINI_API_KEY`: used when `nanobanana2_api_key` is empty.
+- `PIXABAY_API_KEY`: used when `pixabay_api_key` is empty.
 - `POST_BRIDGE_API_KEY`: used when `post_bridge.api_key` is empty.
 
 Example:
