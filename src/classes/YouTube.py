@@ -11,7 +11,7 @@ import assemblyai as aai
 from utils import *
 from cache import *
 from .Tts import TTS
-from llm_provider import generate_text
+from llm_provider import generate_text, generate_script_text
 from config import *
 from status import *
 from uuid import uuid4
@@ -33,6 +33,7 @@ from webdriver_manager.firefox import GeckoDriverManager
 from datetime import datetime
 import numpy as np
 from PIL import Image
+import scenes as scene_cards
 
 # MoviePy 1.x resizes with Image.ANTIALIAS, which Pillow 10 removed (renamed LANCZOS).
 if not hasattr(Image, "ANTIALIAS"):
@@ -194,6 +195,9 @@ class YouTube:
         Returns:
             script (str): The script of the video.
         """
+        if get_script_format() == "tip":
+            return self._generate_tip_script()
+
         sentence_length = get_script_sentence_length()
 
         extra = get_script_instructions()
@@ -249,6 +253,96 @@ class YouTube:
 
         return completion
 
+    def _word_range(self) -> tuple:
+        """Target word count from min/max_video_duration (about 2.5 spoken words per second)."""
+        min_dur, max_dur = get_video_duration_range()
+        low = round((min_dur or 25) * 2.5)
+        high = round((max_dur or 45) * 2.5) - 8
+        return low, max(high, low + 10)
+
+    def _facts_block(self) -> str:
+        if not self.facts:
+            return ""
+        return ("This is a news story. Use ONLY these facts; do not invent any other names, "
+                "numbers, dates or features:\n- " + "\n- ".join(self.facts))
+
+    def _generate_tip_script(self) -> str:
+        """
+        Writes a script in the "tip" format: a hook, one specific thing the
+        viewer can copy (prompt, command, setting, feature), a concrete
+        example and a payoff. A second pass acts as a strict technical editor
+        that fixes factual errors and vague wording.
+
+        Returns:
+            script (str): The script of the video.
+        """
+        low, high = self._word_range()
+        outro = get_script_outro()
+        audience = get_script_instructions() or "students and developers who use AI tools for coding, studying and work"
+
+        prompt = f"""
+You write voiceovers for "{self._account_nickname}", a YouTube Shorts channel about {self.niche}.
+Audience: {audience}
+Topic: {self.subject}
+{self._facts_block()}
+
+Write a voiceover of {low} to {high} words.
+
+Structure:
+1. Hook, the first sentence, max 12 words: a specific promise, a surprising result,
+   or a common mistake the viewer is making. Never start with "Did you know",
+   "Have you ever", "Imagine", "In today's world" or "What is".
+2. The one thing: name the exact prompt, command, setting, shortcut or feature,
+   word for word, so the viewer can copy it.
+3. Show it: one concrete example with real details, for example the actual
+   prompt and what comes back, or the command and what it does.
+4. Payoff: one sentence on what it saves or changes.
+5. End with exactly: "{outro}"
+
+Rules:
+- One idea only, explained specifically. Avoid vague words like "unlock",
+  "game changer", "master", "boost productivity", "revolutionize".
+- Every statement must be correct. If you are not sure about a detail
+  (version, price, limit, release date), leave it out. Never invent features.
+- Do not define basic terms like artificial intelligence.
+- Speak to one viewer as "you". Short spoken sentences.
+- No emoji, hashtags, markdown, lists, headings or stage directions.
+- Language: {self.language}
+
+Return only the voiceover text.
+"""
+        draft = generate_script_text(prompt)
+
+        review = f"""
+You are a strict senior software engineer and editor. Check this YouTube Shorts
+voiceover for {audience}.
+Topic: {self.subject}
+{self._facts_block()}
+
+Voiceover:
+{draft}
+
+Fix it:
+1. Correct every factual error (wrong definitions, wrong product names or
+   features, invented numbers). Remove any claim you cannot verify.
+2. The first sentence must be a strong, specific hook (not "Did you know").
+3. Keep the exact prompt, command or example; make vague sentences specific.
+4. Keep it between {low} and {high} words, as plain spoken text, ending with "{outro}".
+
+Return only the corrected voiceover text, nothing else.
+"""
+        script = generate_script_text(review) or draft
+        script = re.sub(r"[*#_`]", "", str(script)).strip().strip('"').strip()
+        if outro and outro.lower().rstrip(".!") not in script.lower():
+            script = script.rstrip() + " " + outro
+
+        if not script:
+            error("The generated script is empty.")
+            return
+        self.script = script
+        info(f" => Script ({len(script.split())} words): {script}")
+        return script
+
     def generate_metadata(self) -> dict:
         """
         Generates Video metadata for the to-be-uploaded YouTube Short (Title, Description).
@@ -256,20 +350,40 @@ class YouTube:
         Returns:
             metadata (dict): The generated metadata.
         """
-        title = self.generate_response(
-            f"Please generate a YouTube Video Title for the following subject, including hashtags: {self.subject}. Only return the title, nothing else. Limit the title under 100 characters."
-        )
+        if get_script_format() == "tip":
+            title = generate_script_text(
+                "Write a YouTube Shorts title for this video.\n"
+                f"Script: {self.script}\n\n"
+                "Rules: at most 55 characters before the hashtags; tell the viewer exactly "
+                "what they get (e.g. 'The ChatGPT prompt that reviews your code'); specific "
+                "and curiosity-driven but honest; no emoji, no ALL CAPS words, no quotes. "
+                "End with 2 relevant hashtags. Return only the title."
+            )
+        else:
+            title = self.generate_response(
+                f"Please generate a YouTube Video Title for the following subject, including hashtags: {self.subject}. Only return the title, nothing else. Limit the title under 100 characters."
+            )
 
         title = title.strip().strip('"').strip("'").strip()
+        title = re.sub(r"\bai\b", "AI", title)
 
         if len(title) > 100:
             if get_verbose():
                 warning("Generated Title is too long. Retrying...")
             return self.generate_metadata()
 
-        description = self.generate_response(
-            f"Please generate a YouTube Video Description for the following script: {self.script}. Only return the description, nothing else."
-        )
+        if get_script_format() == "tip":
+            description = generate_script_text(
+                "Write a YouTube Shorts description for this script.\n"
+                f"Script: {self.script}\n\n"
+                "Two short sentences on what the viewer learns. If the script contains an "
+                "exact prompt or command, add it on its own line after 'Try it:'. Then one "
+                "line with 3 to 5 relevant hashtags. No emoji, no markdown. Return only the description."
+            )
+        else:
+            description = self.generate_response(
+                f"Please generate a YouTube Video Description for the following script: {self.script}. Only return the description, nothing else."
+            )
 
         description = description.strip().strip('"').strip()
 
@@ -509,6 +623,24 @@ class YouTube:
                 queries.append(query)
         return queries
 
+    def _pixabay_get(self, url: str, params: dict | None = None, timeout: int = 30):
+        """
+        GET for Pixabay that waits and retries when rate limited (HTTP 429),
+        so a busy moment does not replace the photo with a generic fallback.
+        """
+        for attempt in range(4):
+            response = requests.get(url, params=params, timeout=timeout)
+            if response.status_code != 429:
+                response.raise_for_status()
+                time.sleep(0.4)
+                return response
+            wait = int(response.headers.get("Retry-After") or 0) or 3 * (attempt + 1)
+            if get_verbose():
+                warning(f"Pixabay is rate limiting, waiting {wait}s...")
+            time.sleep(min(wait, 30))
+        response.raise_for_status()
+        return response
+
     def generate_image_pixabay(self, prompt: str) -> str:
         """
         Downloads a vertical stock photo from Pixabay matching the prompt.
@@ -527,7 +659,7 @@ class YouTube:
         for query in self._pixabay_queries(prompt):
             print(f"Searching Pixabay for: {query}")
             try:
-                response = requests.get(
+                response = self._pixabay_get(
                     "https://pixabay.com/api/",
                     params={
                         "key": api_key,
@@ -554,14 +686,15 @@ class YouTube:
 
                 # Pick among the top results so repeated queries vary.
                 hit = random.choice(hits[:5])
-                image = requests.get(hit["largeImageURL"], timeout=60)
-                image.raise_for_status()
+                image = self._pixabay_get(hit["largeImageURL"], timeout=60)
 
                 self._used_pixabay_ids.add(hit["id"])
                 return self._persist_image(image.content, "Pixabay")
             except Exception as e:
                 if get_verbose():
-                    warning(f"Pixabay request failed for '{query}': {str(e)}")
+                    # requests puts the full URL (including the API key) in errors
+                    message = str(e).replace(api_key, "***")
+                    warning(f"Pixabay request failed for '{query}': {message}")
 
         warning(f"No Pixabay image found for: {prompt}")
         return None
@@ -596,7 +729,12 @@ class YouTube:
         path = os.path.join(ROOT_DIR, ".mp", str(uuid4()) + ".wav")
 
         # Clean script, remove every character that is not a word character, a space, a period, a question mark, or an exclamation mark.
-        self.script = re.sub(r"[^\w\s.?!]", "", self.script)
+        if get_tts_engine() == "kokoro":
+            # Kokoro uses commas, colons and apostrophes for natural pauses
+            # and contractions ("don't"), so only drop symbols it would read out.
+            self.script = re.sub(r"[^\w\s.?!,:;'\u2019-]", "", self.script)
+        else:
+            self.script = re.sub(r"[^\w\s.?!]", "", self.script)
 
         tts_instance.synthesize(self.script, path)
 
@@ -756,22 +894,44 @@ class YouTube:
         max_duration = tts_clip.duration
         req_dur = max_duration / len(self.images)
 
+        durations = getattr(self, "scene_durations", None)
+        cards = bool(durations) and len(durations) == len(self.images)
+
         # Make a generator that returns a TextClip when called with consecutive
-        generator = lambda txt: TextClip(
-            txt,
-            font=os.path.join(get_fonts_dir(), get_font()),
-            fontsize=100,
-            color="#FFFF00",
-            stroke_color="black",
-            stroke_width=5,
-            size=(1080, 1920),
-            method="caption",
-        )
+        if cards:
+            # Smaller captions in the band below the cards.
+            generator = lambda txt: TextClip(
+                txt,
+                font=os.path.join(get_fonts_dir(), get_font()),
+                fontsize=72,
+                color="#FFE14D",
+                stroke_color="black",
+                stroke_width=4,
+                size=(920, 250),
+                method="caption",
+            )
+        else:
+            generator = lambda txt: TextClip(
+                txt,
+                font=os.path.join(get_fonts_dir(), get_font()),
+                fontsize=100,
+                color="#FFFF00",
+                stroke_color="black",
+                stroke_width=5,
+                size=(1080, 1920),
+                method="caption",
+            )
 
         print(colored("[+] Combining images...", "blue"))
 
         clips = []
         tot_dur = 0
+        if cards:
+            scale = max_duration / sum(durations)
+            for image_path, duration in zip(self.images, durations):
+                clips.append(self._zoom_clip(image_path, duration * scale))
+            tot_dur = max_duration
+
         # Add downloaded clips over and over until the duration of the audio (max_duration) has been reached
         while tot_dur < max_duration:
             for image_path in self.images:
@@ -823,9 +983,9 @@ class YouTube:
         subtitles = None
         try:
             subtitles_path = self.generate_subtitles(self.tts_path)
-            equalize_subtitles(subtitles_path, 10)
+            equalize_subtitles(subtitles_path, 22 if cards else 10)
             subtitles = SubtitlesClip(subtitles_path, generator)
-            subtitles.set_pos(("center", "center"))
+            subtitles = subtitles.set_pos(("center", 1290) if cards else ("center", "center"))
         except Exception as e:
             warning(f"Failed to generate subtitles, continuing without subtitles: {e}")
 
@@ -853,6 +1013,67 @@ class YouTube:
         success(f'Wrote Video to "{combined_image_path}"')
 
         return combined_image_path
+
+    def _zoom_clip(self, image_path: str, duration: float, zoom: float = 0.05):
+        """
+        A 1080x1920 clip of a still image that slowly zooms in, so scenes
+        are not completely static.
+        """
+        base = Image.open(image_path).convert("RGB")
+        if base.size != (1080, 1920):
+            base = scene_cards._cover(base, 1080, 1920)
+        width, height = base.size
+
+        def make_frame(t):
+            factor = 1 + zoom * min(t / max(duration, 0.01), 1)
+            w, h = width / factor, height / factor
+            left, top = (width - w) / 2, (height - h) / 2
+            return np.array(base.resize((width, height), Image.BILINEAR, box=(left, top, left + w, top + h)))
+
+        return VideoClip(make_frame, duration=duration).set_fps(30)
+
+    def generate_scenes(self, screenshot_path: str | None = None) -> List[str]:
+        """
+        Builds the visuals as explainer cards: one scene per script sentence,
+        planned by the LLM, rendered over a blurred stock photo, and timed to
+        the sentence in the voiceover.
+
+        Args:
+            screenshot_path (str | None): Page screenshot shown in the first scene
+
+        Returns:
+            images (List[str]): Rendered scene images, in order
+        """
+        sentences = scene_cards.split_sentences(self.script)
+        planned = scene_cards.plan_scenes(sentences, self.subject, self.niche, self.generate_response)
+        layouts = ", ".join(scene["layout"] for scene in planned)
+        info(f" => Planned {len(planned)} scenes: {layouts}")
+
+        use_photos = bool(get_pixabay_api_key())
+        rendered = []
+        for index, scene in enumerate(planned):
+            photo = None
+            if use_photos and scene.get("photo"):
+                photo = self.generate_image_pixabay(str(scene["photo"]))
+            out_path = os.path.join(ROOT_DIR, ".mp", str(uuid4()) + ".png")
+            scene_cards.render_scene(
+                scene,
+                out_path,
+                photo_path=photo,
+                screenshot_path=screenshot_path if index == 0 else None,
+                brand=self._account_nickname,
+                index=index,
+                total=len(planned),
+            )
+            rendered.append(out_path)
+
+        self.scenes = planned
+        self.images = rendered
+        audio = AudioFileClip(self.tts_path)
+        self.scene_durations = scene_cards.scene_durations(sentences, audio.duration)
+        audio.close()
+        success(f"Rendered {len(rendered)} scenes.")
+        return rendered
 
     def set_topic(self, topic: str) -> str:
         """
@@ -1013,18 +1234,24 @@ class YouTube:
         # Generate the Metadata
         self.generate_metadata()
 
-        # Generate the Image Prompts
-        self.generate_prompts()
+        if get_visual_style() == "cards":
+            # One explainer card per sentence, with the page screenshot
+            # framed in the first scene
+            screenshot = self.capture_screenshot(screenshot_url) if screenshot_url else None
+            self.generate_scenes(screenshot_path=screenshot)
+        else:
+            # Generate the Image Prompts
+            self.generate_prompts()
 
-        # Generate the Images
-        for prompt in self.image_prompts:
-            self.generate_image(prompt)
+            # Generate the Images
+            for prompt in self.image_prompts:
+                self.generate_image(prompt)
 
-        # Show a screenshot of the source / tool page first
-        if screenshot_url:
-            screenshot = self.capture_screenshot(screenshot_url)
-            if screenshot:
-                self.images.insert(0, screenshot)
+            # Show a screenshot of the source / tool page first
+            if screenshot_url:
+                screenshot = self.capture_screenshot(screenshot_url)
+                if screenshot:
+                    self.images.insert(0, screenshot)
 
         # Combine everything
         path = self.combine()

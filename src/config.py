@@ -109,6 +109,18 @@ def get_image_provider() -> str:
     with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
         return str(json.load(file).get("image_provider", "nanobanana2")).strip().lower()
 
+def get_visual_style() -> str:
+    """
+    Gets how YouTube Shorts visuals are built.
+
+    Returns:
+        style (str): "photos" (one image every few seconds, the original
+            behaviour) or "cards" (one explainer card per sentence over a
+            blurred stock photo, timed to the voiceover)
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        return str(json.load(file).get("visual_style", "photos")).strip().lower()
+
 def get_pixabay_api_key() -> str:
     """
     Gets the Pixabay API key.
@@ -183,6 +195,32 @@ def get_topics_file() -> str:
     """
     with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
         return json.load(file).get("topics_file", "topics.txt")
+
+def get_script_format() -> str:
+    """
+    Gets the YouTube script format.
+
+    Returns:
+        format (str): "standard" (original prompt) or "tip" (one specific,
+            copyable tip with a hook, an example and a fact-check pass)
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        return str(json.load(file).get("script_format", "standard")).strip().lower()
+
+def get_gemini_script_models() -> list:
+    """
+    Gets the Gemini models tried, in order, for writing and checking scripts
+    (stronger models first; the text model is always the last fallback).
+
+    Returns:
+        models (list): Model names
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        models = json.load(file).get("gemini_script_models", ["gemini-3-flash-preview"])
+    models = [str(m).strip() for m in models if str(m).strip()]
+    if get_gemini_text_model() not in models:
+        models.append(get_gemini_text_model())
+    return models
 
 def get_script_instructions() -> str:
     """
@@ -337,6 +375,37 @@ def get_tts_voice() -> str:
     """
     with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
         return json.load(file).get("tts_voice", "Jasper")
+
+def get_tts_engine() -> str:
+    """
+    Gets the voiceover engine: "kitten" (default, KittenTTS) or "kokoro"
+    (more natural, needs kokoro-onnx and its model files in models/kokoro/).
+
+    Returns:
+        engine (str): The TTS engine
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        return str(json.load(file).get("tts_engine", "kitten")).strip().lower()
+
+def get_kokoro_voice() -> str:
+    """
+    Gets the Kokoro voice, e.g. "am_michael", "am_adam", "af_heart", "bm_george".
+
+    Returns:
+        voice (str): The Kokoro voice
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        return json.load(file).get("kokoro_voice", "am_michael")
+
+def get_kokoro_speed() -> float:
+    """
+    Gets the Kokoro speaking speed (1.0 = normal).
+
+    Returns:
+        speed (float): The speaking speed
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        return float(json.load(file).get("kokoro_speed", 1.1))
 
 def get_assemblyai_api_key() -> str:
     """

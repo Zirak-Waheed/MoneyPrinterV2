@@ -14,6 +14,12 @@ All your configurations will be in a file in the root directory, called `config.
 - `nanobanana2_api_key`: `string` - API key for Nano Banana 2 (Gemini image API). If empty, MPV2 falls back to environment variable `GEMINI_API_KEY`.
 - `nanobanana2_model`: `string` - Nano Banana 2 model name (default: `gemini-3.1-flash-image-preview`).
 - `nanobanana2_aspect_ratio`: `string` - Aspect ratio for generated images (default: `9:16`).
+- `script_format`: `string` - `standard` (default, the original prompt) or `tip`: one specific idea per Short with a hook, the exact prompt/command/feature to copy, a concrete example and a payoff, followed by a second "strict technical editor" pass that fixes factual errors and vague wording. Titles and descriptions are also written for Shorts (short specific title, "Try it:" line).
+- `gemini_script_models`: `array` - Gemini models tried in order for `tip` scripts, titles and descriptions; `gemini_text_model` is always the last fallback. Default `["gemini-3-flash-preview"]`.
+- `tts_engine`: `string` - `kitten` (default) or `kokoro`, a more natural local voice. For Kokoro run `pip install kokoro-onnx` and download `kokoro-v1.0.onnx` and `voices-v1.0.bin` from https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0 into `models/kokoro/`.
+- `kokoro_voice`: `string` - Kokoro voice, e.g. `am_michael` (default), `am_adam`, `af_heart`, `bm_george`.
+- `kokoro_speed`: `number` - Kokoro speaking speed, default `1.1`.
+- `visual_style`: `string` - How YouTube Shorts visuals are built. Default is `photos` (one image every few seconds). `cards` splits the script into one scene per sentence: the text LLM picks a layout for each (headline, key point, list, code or prompt example, before/after comparison, or full photo), and the scene is drawn over a blurred Pixabay photo, timed to that sentence, with a slow zoom. A page screenshot, if any, is framed in the first scene. Subtitles move to a band below the cards.
 - `image_provider`: `string` - Where YouTube Shorts visuals come from. Default is `nanobanana2`. Options:
     * `nanobanana2` - AI-generated images via the Gemini image API (needs `nanobanana2_api_key`)
     * `pixabay` - free vertical stock photos from Pixabay (needs `pixabay_api_key`)
@@ -70,6 +76,7 @@ All your configurations will be in a file in the root directory, called `config.
   "nanobanana2_api_key": "",
   "nanobanana2_model": "gemini-3.1-flash-image-preview",
   "nanobanana2_aspect_ratio": "9:16",
+  "visual_style": "photos",
   "image_provider": "nanobanana2",
   "pixabay_api_key": "",
   "threads": 2,

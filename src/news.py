@@ -152,10 +152,13 @@ You are the editor of a YouTube Shorts channel about AI for university students
 and working tech professionals. From the numbered headlines below, pick the ONE
 story that is most useful and interesting for that audience.
 
-Prefer: new AI models, AI tools and product launches, features for developers,
-major research results, and practical changes people can try.
+Pick a story the viewer can USE: a new AI model, an AI tool or feature for
+coding, studying or work, a developer tool or API change, or a practical change
+people can try today. It must matter to someone who writes code or uses AI
+tools for work, and there must be something concrete to show or try.
 Never pick: politics, lawsuits, crime, violence, sexual content, deaths,
-layoffs, or stock prices.
+layoffs, funding rounds, company drama, stock prices, executives' opinions,
+or consumer gadgets, phones and cameras.
 
 Return ONLY a JSON object, no other text:
 {{"index": <number of the chosen headline>,

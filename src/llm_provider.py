@@ -8,6 +8,7 @@ from config import (
     get_text_provider,
     get_gemini_api_key,
     get_gemini_text_model,
+    get_gemini_script_models,
     get_nanobanana2_api_base_url,
 )
 
@@ -47,13 +48,14 @@ def get_active_model() -> str | None:
     return _selected_model
 
 
-def gemini_generate(prompt: str, retries: int = 3) -> str | None:
+def gemini_generate(prompt: str, retries: int = 3, model: str | None = None) -> str | None:
     """
     Generates text with the Gemini API (free text tier).
 
     Args:
         prompt (str): User prompt
         retries (int): Attempts on rate limits / temporary errors
+        model (str | None): Gemini model (default: gemini_text_model)
 
     Returns:
         response (str | None): Generated text, or None if Gemini is unavailable.
@@ -64,7 +66,7 @@ def gemini_generate(prompt: str, retries: int = 3) -> str | None:
 
     endpoint = (
         f"{get_nanobanana2_api_base_url().rstrip('/')}"
-        f"/models/{get_gemini_text_model()}:generateContent"
+        f"/models/{model or get_gemini_text_model()}:generateContent"
     )
     for attempt in range(retries):
         try:
@@ -118,3 +120,22 @@ def generate_text(prompt: str, model_name: str = None, use_gemini: bool = True) 
     )
 
     return response["message"]["content"].strip()
+
+
+def generate_script_text(prompt: str) -> str:
+    """
+    Generates script text with the strongest available Gemini model
+    (gemini_script_models), falling back to generate_text.
+
+    Args:
+        prompt (str): User prompt
+
+    Returns:
+        response (str): Generated text
+    """
+    if get_text_provider() == "gemini":
+        for model in get_gemini_script_models():
+            text = gemini_generate(prompt, retries=2, model=model)
+            if text:
+                return text
+    return generate_text(prompt)
