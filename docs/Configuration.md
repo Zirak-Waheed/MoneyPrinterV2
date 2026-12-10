@@ -20,6 +20,7 @@ All your configurations will be in a file in the root directory, called `config.
 - `kokoro_voice`: `string` - Kokoro voice, e.g. `am_michael` (default), `am_adam`, `af_heart`, `bm_george`.
 - `kokoro_speed`: `number` - Kokoro speaking speed, default `1.1`.
 - `visual_style`: `string` - How YouTube Shorts visuals are built. Default is `photos` (one image every few seconds). `cards` splits the script into one scene per sentence: the text LLM picks a layout for each (headline, key point, list, code or prompt example, before/after comparison, or full photo), and the scene is drawn over a blurred Pixabay photo, timed to that sentence, with a slow zoom. A page screenshot, if any, is framed in the first scene. Subtitles move to a band below the cards.
+- `caption_style`: `string` - How subtitles are shown. Default is `lines` (Whisper's text, a line at a time). `words` shows two or three words at a time that pop in as they are spoken, spelled as in the script (so "ChatGPT" is not shown as "chat GPT"); Whisper is only used for the timing. Needs `stt_provider` `local_whisper`; on any error it falls back to `lines`.
 - `image_provider`: `string` - Where YouTube Shorts visuals come from. Default is `nanobanana2`. Options:
     * `nanobanana2` - AI-generated images via the Gemini image API (needs `nanobanana2_api_key`)
     * `pixabay` - free vertical stock photos from Pixabay (needs `pixabay_api_key`)
@@ -77,6 +78,7 @@ All your configurations will be in a file in the root directory, called `config.
   "nanobanana2_model": "gemini-3.1-flash-image-preview",
   "nanobanana2_aspect_ratio": "9:16",
   "visual_style": "photos",
+  "caption_style": "lines",
   "image_provider": "nanobanana2",
   "pixabay_api_key": "",
   "threads": 2,

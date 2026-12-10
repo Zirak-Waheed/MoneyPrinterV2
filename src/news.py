@@ -8,6 +8,7 @@ were already covered are remembered in .mp/news_history.json.
 """
 import os
 import re
+from difflib import SequenceMatcher
 import json
 import html
 import requests
@@ -125,6 +126,16 @@ def _parse_json(text: str):
         return None
 
 
+def _distinct(facts: list) -> list:
+    """Drops facts that mostly repeat an earlier one in other words."""
+    kept = []
+    for fact in facts:
+        words = re.sub(r"[^a-z0-9 ]", "", fact.lower()).split()
+        if all(SequenceMatcher(None, words, k).ratio() < 0.6 for _, k in kept):
+            kept.append((fact, words))
+    return [f for f, _ in kept]
+
+
 def pick_news_story():
     """
     Chooses one fresh AI news story that has not been covered yet.
@@ -164,6 +175,9 @@ Return ONLY a JSON object, no other text:
 {{"index": <number of the chosen headline>,
   "topic": "<one-line video idea, under 25 words, naming the company and product>",
   "facts": ["<3 to 5 short facts taken ONLY from that headline and summary>"]}}
+Each fact must say something the others do not; never restate the headline in
+other words. If no headline has at least 3 different concrete facts in its
+summary, return {{"index": 0}} instead.
 
 Headlines:
 {listing}
@@ -175,6 +189,9 @@ Headlines:
         completion = generate_text(prompt, use_gemini=False)
 
     choice = _parse_json(completion)
+    if isinstance(choice, dict) and str(choice.get("index")) == "0":
+        warning("No news story has enough facts for a Short today, skipping news.")
+        return None
     try:
         story = headlines[int(choice["index"]) - 1]
         topic = " ".join(str(choice["topic"]).split())
@@ -185,12 +202,18 @@ Headlines:
         topic = story["title"]
         facts = [story["summary"]] if story["summary"] else []
 
+    facts = _distinct(facts)
+
     history.append({
         "title": story["title"],
         "link": story["link"],
         "date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     })
     _save_history(history)
+
+    if len(facts) < 2:
+        warning(f"Skipping news story with too few facts: {story['title']}")
+        return None
 
     success(f" => News story: {story['title']} ({story['source']})")
     return {

@@ -34,6 +34,7 @@ from datetime import datetime
 import numpy as np
 from PIL import Image
 import scenes as scene_cards
+import captions
 
 # MoviePy 1.x resizes with Image.ANTIALIAS, which Pillow 10 removed (renamed LANCZOS).
 if not hasattr(Image, "ANTIALIAS"):
@@ -260,6 +261,44 @@ class YouTube:
         high = round((max_dur or 45) * 2.5) - 8
         return low, max(high, low + 10)
 
+    @staticmethod
+    def _drop_repeated_sentences(script: str) -> str:
+        """
+        Removes sentences that repeat an earlier one, word for word or in
+        other words (models pad short news this way).
+        """
+        from difflib import SequenceMatcher
+
+        kept, seen = [], []
+        for sentence in re.split(r"(?<=[.!?])\s+", script):
+            words = re.sub(r"[^a-z0-9 ]", "", sentence.lower()).split()
+            if words and any(SequenceMatcher(None, words, w).ratio() >= 0.6 for w in seen):
+                continue
+            seen.append(words)
+            kept.append(sentence)
+        return " ".join(kept)
+
+    _MODEL_VERSION = re.compile(
+        r"\b(Gemini|GPT|ChatGPT|Claude|Llama|Grok|Mistral|DeepSeek|Qwen|Sonnet|Opus|Haiku|Nano Banana)"
+        r"[\s-]?(\d+(?:\.\d+)?[a-z]?)\b"
+    )
+
+    def _drop_unsourced_versions(self, script: str) -> str:
+        """
+        Removes model version numbers ("Gemini 1.5", "GPT-4o") that neither the
+        topic nor the news facts mention. The LLM's knowledge of versions is
+        out of date, and prompt rules alone do not stop it naming old ones.
+        """
+        source = (str(self.subject) + " " + " ".join(self.facts or [])).lower()
+
+        def fix(match):
+            if match.group(0).lower() in source:
+                return match.group(0)
+            warning(f'Removed unsourced model version "{match.group(0)}" from the script.')
+            return match.group(1)
+
+        return self._MODEL_VERSION.sub(fix, script)
+
     def _facts_block(self) -> str:
         if not self.facts:
             return ""
@@ -277,18 +316,26 @@ class YouTube:
             script (str): The script of the video.
         """
         low, high = self._word_range()
+        if self.facts:
+            # A news story has only a few facts; a long target makes the model
+            # repeat them to fill the length.
+            low, high = 35, min(high, 75)
         outro = get_script_outro()
         audience = get_script_instructions() or "students and developers who use AI tools for coding, studying and work"
 
-        prompt = f"""
-You write voiceovers for "{self._account_nickname}", a YouTube Shorts channel about {self.niche}.
-Audience: {audience}
-Topic: {self.subject}
-{self._facts_block()}
-
-Write a voiceover of {low} to {high} words.
-
-Structure:
+        if self.facts:
+            # News: there is often no prompt or command to copy, and asking for
+            # an example and a payoff makes the model invent them.
+            structure = f"""Structure:
+1. Hook, the first sentence, max 12 words: the most useful fact for developers,
+   stated plainly. Never start with "Did you know", "Imagine" or "Breaking".
+2. What changed: the facts above, in plain words, most useful first.
+3. Who it is for: who can use it and how to get it, only if the facts say so.
+4. End with exactly: "{outro}"
+Every sentence must come from the facts above. No examples, use cases, numbers
+or benefits that the facts do not state."""
+        else:
+            structure = f"""Structure:
 1. Hook, the first sentence, max 12 words: a specific promise, a surprising result,
    or a common mistake the viewer is making. Never start with "Did you know",
    "Have you ever", "Imagine", "In today's world" or "What is".
@@ -298,13 +345,27 @@ Structure:
    prompt and what comes back, or the command and what it does.
 4. Payoff: one sentence on what it saves or changes.
 5. End with exactly: "{outro}"
+"""
 
+        prompt = f"""
+You write voiceovers for "{self._account_nickname}", a YouTube Shorts channel about {self.niche}.
+Audience: {audience}
+Topic: {self.subject}
+{self._facts_block()}
+
+Write a voiceover of {low} to {high} words.
+
+{structure}
 Rules:
 - One idea only, explained specifically. Avoid vague words like "unlock",
   "game changer", "master", "boost productivity", "revolutionize".
 - Every statement must be correct. If you are not sure about a detail
   (version, price, limit, release date), leave it out. Never invent features.
 - Do not define basic terms like artificial intelligence.
+- Today is {datetime.now():%B %Y}. Your knowledge of AI model versions is out of
+  date: never name a model version or number (like "Gemini 1.5" or "GPT-4o")
+  unless the topic or facts above name it. Say "the latest Gemini model" instead.
+- Never repeat a sentence or a fact.
 - Speak to one viewer as "you". Short spoken sentences.
 - No emoji, hashtags, markdown, lists, headings or stage directions.
 - Language: {self.language}
@@ -313,6 +374,9 @@ Return only the voiceover text.
 """
         draft = generate_script_text(prompt)
 
+        news_rule = ("5. This is news: delete every sentence, number, example or benefit that is "
+                     "not stated in the facts above, even if that makes it shorter than asked.\n"
+                     if self.facts else "")
         review = f"""
 You are a strict senior software engineer and editor. Check this YouTube Shorts
 voiceover for {audience}.
@@ -328,11 +392,13 @@ Fix it:
 2. The first sentence must be a strong, specific hook (not "Did you know").
 3. Keep the exact prompt, command or example; make vague sentences specific.
 4. Keep it between {low} and {high} words, as plain spoken text, ending with "{outro}".
-
+{news_rule}
 Return only the corrected voiceover text, nothing else.
 """
         script = generate_script_text(review) or draft
         script = re.sub(r"[*#_`]", "", str(script)).strip().strip('"').strip()
+        script = self._drop_repeated_sentences(script)
+        script = self._drop_unsourced_versions(script)
         if outro and outro.lower().rstrip(".!") not in script.lower():
             script = script.rstrip() + " " + outro
 
@@ -365,7 +431,15 @@ Return only the corrected voiceover text, nothing else.
             )
 
         title = title.strip().strip('"').strip("'").strip()
-        title = re.sub(r"\bai\b", "AI", title)
+        # Fix product-name casing in the title text (hashtags stay as they are).
+        names = {"ai": "AI", "sql": "SQL", "api": "API", "gemini": "Gemini", "chatgpt": "ChatGPT",
+                 "claude": "Claude", "python": "Python", "github": "GitHub", "copilot": "Copilot",
+                 "javascript": "JavaScript", "regex": "regex", "perplexity": "Perplexity"}
+        title = re.sub(
+            r"(?<![#\w])([A-Za-z]+)\b",
+            lambda m: names.get(m.group(1).lower(), m.group(1)),
+            title,
+        )
 
         if len(title) > 100:
             if get_verbose():
@@ -897,29 +971,27 @@ Return only the corrected voiceover text, nothing else.
         durations = getattr(self, "scene_durations", None)
         cards = bool(durations) and len(durations) == len(self.images)
 
-        # Make a generator that returns a TextClip when called with consecutive
+        # Make a generator that returns a caption clip when called with consecutive
         if cards:
             # Smaller captions in the band below the cards.
-            generator = lambda txt: TextClip(
+            generator = lambda txt: captions.text_clip(
                 txt,
-                font=os.path.join(get_fonts_dir(), get_font()),
+                os.path.join(get_fonts_dir(), get_font()),
                 fontsize=72,
                 color="#FFE14D",
                 stroke_color="black",
                 stroke_width=4,
                 size=(920, 250),
-                method="caption",
             )
         else:
-            generator = lambda txt: TextClip(
+            generator = lambda txt: captions.text_clip(
                 txt,
-                font=os.path.join(get_fonts_dir(), get_font()),
+                os.path.join(get_fonts_dir(), get_font()),
                 fontsize=100,
                 color="#FFFF00",
                 stroke_color="black",
                 stroke_width=5,
                 size=(1080, 1920),
-                method="caption",
             )
 
         print(colored("[+] Combining images...", "blue"))
@@ -980,14 +1052,18 @@ Return only the corrected voiceover text, nothing else.
             random_song = None
             warning("No background music found in Songs/, continuing with voiceover only.")
 
-        subtitles = None
-        try:
-            subtitles_path = self.generate_subtitles(self.tts_path)
-            equalize_subtitles(subtitles_path, 22 if cards else 10)
-            subtitles = SubtitlesClip(subtitles_path, generator)
-            subtitles = subtitles.set_pos(("center", 1290) if cards else ("center", "center"))
-        except Exception as e:
-            warning(f"Failed to generate subtitles, continuing without subtitles: {e}")
+        # Subtitle layers to put over the video: animated word captions, or
+        # the original line-by-line SubtitlesClip.
+        subtitle_layers = self._word_captions(cards)
+        if not subtitle_layers:
+            try:
+                subtitles_path = self.generate_subtitles(self.tts_path)
+                equalize_subtitles(subtitles_path, 22 if cards else 10)
+                subtitles = SubtitlesClip(subtitles_path, generator)
+                subtitles = subtitles.set_pos(("center", 1290) if cards else ("center", "center"))
+                subtitle_layers = [subtitles]
+            except Exception as e:
+                warning(f"Failed to generate subtitles, continuing without subtitles: {e}")
 
         audio_tracks = [tts_clip.set_fps(44100)]
         if random_song:
@@ -1001,10 +1077,10 @@ Return only the corrected voiceover text, nothing else.
         final_clip = final_clip.set_audio(comp_audio)
         final_clip = final_clip.set_duration(tts_clip.duration)
 
-        if subtitles is not None:
+        if subtitle_layers:
             # Subtitle timings can run slightly past the voiceover; cap the
             # length so the video does not end on black frames.
-            final_clip = CompositeVideoClip([final_clip, subtitles]).set_duration(
+            final_clip = CompositeVideoClip([final_clip] + subtitle_layers).set_duration(
                 tts_clip.duration
             )
 
@@ -1013,6 +1089,45 @@ Return only the corrected voiceover text, nothing else.
         success(f'Wrote Video to "{combined_image_path}"')
 
         return combined_image_path
+
+    def _word_captions(self, cards: bool) -> list:
+        """
+        Builds animated captions a few words at a time, spelled as in the
+        script (caption_style = "words"). Returns [] to use line subtitles.
+        """
+        if get_caption_style() != "words":
+            return []
+        if str(get_stt_provider() or "local_whisper").lower() != "local_whisper":
+            warning('caption_style "words" needs stt_provider local_whisper; using line subtitles.')
+            return []
+        try:
+            heard = captions.whisper_words(
+                self.tts_path,
+                get_whisper_model(),
+                get_whisper_device(),
+                get_whisper_compute_type(),
+            )
+            timed = captions.align_to_script(self.script, heard)
+            chunks = captions.chunk(timed)
+            if not chunks:
+                return []
+            if get_verbose():
+                info(f" => {len(chunks)} word captions")
+            make_text = lambda txt: captions.text_clip(
+                txt,
+                os.path.join(get_fonts_dir(), get_font()),
+                fontsize=88 if cards else 100,
+                color="#FFE14D",
+                stroke_color="black",
+                stroke_width=5,
+                size=(920, 250),
+            )
+            return captions.caption_clips(
+                chunks, make_text, ("center", 1290) if cards else ("center", "center")
+            )
+        except Exception as e:
+            warning(f"Word captions failed, using line subtitles: {e}")
+            return []
 
     def _zoom_clip(self, image_path: str, duration: float, zoom: float = 0.05):
         """
@@ -1111,6 +1226,9 @@ Return only the corrected voiceover text, nothing else.
             path (str): Path to the chosen voiceover WAV file.
         """
         min_dur, max_dur = get_video_duration_range()
+        if self.facts and min_dur:
+            # A short true news Short beats one padded with invented details.
+            min_dur = min(min_dur, 15)
         best = None  # (distance, script, tts_path, duration)
 
         for attempt in range(1, max_attempts + 1):
@@ -1396,6 +1514,41 @@ Return only the corrected voiceover text, nothing else.
         if "time in the future" in " ".join(driver.find_element(By.TAG_NAME, "body").text.lower().split()):
             raise RuntimeError("YouTube says the scheduled time is not in the future.")
 
+    def _video_id_from_dialog(self, driver) -> str | None:
+        """Returns the video ID from the link shown in the upload dialog, if any."""
+        try:
+            href = driver.execute_script(
+                "return [...document.querySelectorAll('a')].map(a => a.href)"
+                ".find(h => /youtu\\.be\\/|youtube\\.com\\/shorts\\//.test(h || '')) || null;"
+            )
+        except Exception:
+            return None
+        match = re.search(r"(?:youtu\.be/|/shorts/)([\w-]{11})", href or "")
+        return match.group(1) if match else None
+
+    def _video_id_from_list(self, driver, timeout: int = 60) -> str:
+        """
+        Fallback: finds this video in the channel's Shorts list by its title,
+        waiting for the list to show it (the newest row can still be the
+        previous upload for a while).
+        """
+        title = self.metadata["title"].strip()
+        deadline = time.time() + timeout
+        href = None
+        while time.time() < deadline:
+            driver.get(f"https://studio.youtube.com/channel/{self.channel_id}/videos/short")
+            time.sleep(4)
+            for row in driver.find_elements(By.TAG_NAME, "ytcp-video-row")[:5]:
+                if title[:40] in row.text:
+                    href = row.find_element(By.TAG_NAME, "a").get_attribute("href")
+                    break
+            if href:
+                break
+        if not href:
+            raise RuntimeError("Could not find the uploaded video in the channel's Shorts list.")
+        info(f"\t=> Extracting video ID from URL: {href}")
+        return href.split("/")[-2]
+
     def upload_video(self, publish_at: datetime | None = None) -> bool:
         """
         Uploads the video to YouTube.
@@ -1502,6 +1655,10 @@ Return only the corrected voiceover text, nothing else.
             # Make sure the file finished uploading before closing the dialog
             self._wait_for_upload(driver)
 
+            # The upload dialog shows this video's own link; read it before
+            # closing, since the channel's video list can lag behind.
+            dialog_id = self._video_id_from_dialog(driver)
+
             if verbose:
                 info("\t=> Clicking done button...")
 
@@ -1516,18 +1673,12 @@ Return only the corrected voiceover text, nothing else.
             if verbose:
                 info("\t=> Getting video URL...")
 
-            # Get the latest uploaded video URL
-            driver.get(
-                f"https://studio.youtube.com/channel/{self.channel_id}/videos/short"
-            )
-            time.sleep(2)
-            videos = driver.find_elements(By.TAG_NAME, "ytcp-video-row")
-            first_video = videos[0]
-            anchor_tag = first_video.find_element(By.TAG_NAME, "a")
-            href = anchor_tag.get_attribute("href")
-            if verbose:
-                info(f"\t=> Extracting video ID from URL: {href}")
-            video_id = href.split("/")[-2]
+            if dialog_id:
+                video_id = dialog_id
+                if verbose:
+                    info(f"\t=> Video ID from the upload dialog: {video_id}")
+            else:
+                video_id = self._video_id_from_list(driver)
 
             # Build URL
             url = build_url(video_id)

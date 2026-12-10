@@ -121,6 +121,18 @@ def get_visual_style() -> str:
     with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
         return str(json.load(file).get("visual_style", "photos")).strip().lower()
 
+def get_caption_style() -> str:
+    """
+    Gets how subtitles are shown.
+
+    Returns:
+        style (str): "lines" (Whisper's text, a line at a time, the original
+            behaviour) or "words" (a few words at a time, spelled as in the
+            script, timed per word and popping in; needs local_whisper)
+    """
+    with open(os.path.join(ROOT_DIR, "config.json"), "r") as file:
+        return str(json.load(file).get("caption_style", "lines")).strip().lower()
+
 def get_pixabay_api_key() -> str:
     """
     Gets the Pixabay API key.
