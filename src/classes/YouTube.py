@@ -102,6 +102,7 @@ class YouTube:
         self.images = []
         self._used_pixabay_ids = set()
         self.facts = []
+        self.facts_kind = "news"
 
         if not os.path.isdir(self._fp_profile_path):
             raise ValueError(
@@ -203,11 +204,7 @@ class YouTube:
 
         extra = get_script_instructions()
         if self.facts:
-            extra += (
-                "\n        This is a news story. Use ONLY these facts and do not invent"
-                " any other names, numbers, dates or features:\n        - "
-                + "\n        - ".join(self.facts)
-            )
+            extra += "\n        " + self._facts_block().replace("\n", "\n        ")
 
         prompt = f"""
         Generate a script for a video in {sentence_length} sentences, depending on the subject of the video.
@@ -299,11 +296,15 @@ class YouTube:
 
         return self._MODEL_VERSION.sub(fix, script)
 
+    def _is_news(self) -> bool:
+        return bool(self.facts) and self.facts_kind == "news"
+
     def _facts_block(self) -> str:
         if not self.facts:
             return ""
-        return ("This is a news story. Use ONLY these facts; do not invent any other names, "
-                "numbers, dates or features:\n- " + "\n- ".join(self.facts))
+        kind = "This is a news story." if self._is_news() else "These facts are checked and current."
+        return (f"{kind} Use ONLY these facts for model names, versions, features, prices, "
+                "plans and dates; do not invent any others:\n- " + "\n- ".join(self.facts))
 
     def _generate_tip_script(self) -> str:
         """
@@ -316,14 +317,26 @@ class YouTube:
             script (str): The script of the video.
         """
         low, high = self._word_range()
-        if self.facts:
+        if self._is_news():
             # A news story has only a few facts; a long target makes the model
             # repeat them to fill the length.
             low, high = 35, min(high, 75)
         outro = get_script_outro()
         audience = get_script_instructions() or "students and developers who use AI tools for coding, studying and work"
 
-        if self.facts:
+        if self.facts and not self._is_news():
+            # A guide with checked facts (e.g. comparing new models): the model
+            # must not fill in details from its out-of-date knowledge.
+            structure = f"""Structure:
+1. Hook, the first sentence, max 12 words: a specific promise, like which model
+   to pick for which job. Never start with "Did you know", "Imagine" or "What is".
+2. The facts above, most useful first: for each model or tool, what it is best
+   for in daily work and who can get it, in plain words.
+3. One clear rule of thumb the viewer can act on, based only on the facts.
+4. End with exactly: "{outro}"
+Every claim about a model, product, plan or price must come from the facts above.
+Do not rank models by quality unless the facts do."""
+        elif self.facts:
             # News: there is often no prompt or command to copy, and asking for
             # an example and a payoff makes the model invent them.
             structure = f"""Structure:
@@ -374,8 +387,8 @@ Return only the voiceover text.
 """
         draft = generate_script_text(prompt)
 
-        news_rule = ("5. This is news: delete every sentence, number, example or benefit that is "
-                     "not stated in the facts above, even if that makes it shorter than asked.\n"
+        news_rule = ("5. Delete every claim, number, example or benefit about a model or product "
+                     "that is not stated in the facts above, even if that makes it shorter than asked.\n"
                      if self.facts else "")
         review = f"""
 You are a strict senior software engineer and editor. Check this YouTube Shorts
@@ -434,7 +447,10 @@ Return only the corrected voiceover text, nothing else.
         # Fix product-name casing in the title text (hashtags stay as they are).
         names = {"ai": "AI", "sql": "SQL", "api": "API", "gemini": "Gemini", "chatgpt": "ChatGPT",
                  "claude": "Claude", "python": "Python", "github": "GitHub", "copilot": "Copilot",
-                 "javascript": "JavaScript", "regex": "regex", "perplexity": "Perplexity"}
+                 "javascript": "JavaScript", "regex": "regex", "perplexity": "Perplexity",
+                 "gpt": "GPT", "openai": "OpenAI", "codex": "Codex", "astra": "Astra", "sol": "Sol",
+                 "carbon": "Carbon", "neon": "Neon", "hydrogen": "Hydrogen", "fable": "Fable",
+                 "opus": "Opus", "sonnet": "Sonnet", "haiku": "Haiku", "anthropic": "Anthropic"}
         title = re.sub(
             r"(?<![#\w])([A-Za-z]+)\b",
             lambda m: names.get(m.group(1).lower(), m.group(1)),
@@ -460,6 +476,8 @@ Return only the corrected voiceover text, nothing else.
             )
 
         description = description.strip().strip('"').strip()
+        title = self._drop_unsourced_versions(title)
+        description = self._drop_unsourced_versions(description)
 
         self.metadata = {"title": title, "description": description}
 
@@ -1226,7 +1244,7 @@ Return only the corrected voiceover text, nothing else.
             path (str): Path to the chosen voiceover WAV file.
         """
         min_dur, max_dur = get_video_duration_range()
-        if self.facts and min_dur:
+        if self._is_news() and min_dur:
             # A short true news Short beats one padded with invented details.
             min_dur = min(min_dur, 15)
         best = None  # (distance, script, tts_path, duration)
@@ -1317,6 +1335,7 @@ Return only the corrected voiceover text, nothing else.
         topic: str | None = None,
         screenshot_url: str | None = None,
         facts: List[str] | None = None,
+        facts_kind: str | None = None,
     ) -> str:
         """
         Generates a YouTube Short based on the provided niche and language.
@@ -1328,8 +1347,9 @@ Return only the corrected voiceover text, nothing else.
                 as the subject of the video instead.
             screenshot_url (str | None): Optional page whose screenshot is
                 shown as the first image of the video.
-            facts (List[str] | None): Optional facts the script must stick to
-                (used for news stories).
+            facts (List[str] | None): Optional facts the script must stick to.
+            facts_kind (str | None): "news" (a news story, short facts-only
+                script) or "guide" (facts written in topics.txt). Default "news".
 
         Returns:
             path (str): The path to the generated MP4 File.
@@ -1344,6 +1364,7 @@ Return only the corrected voiceover text, nothing else.
             self.generate_topic()
 
         self.facts = list(facts or [])
+        self.facts_kind = facts_kind or "news"
 
         # Generate the Script and its voiceover, retrying until the
         # voiceover fits the configured duration range

@@ -32,18 +32,20 @@ def choose_youtube_topic(source: str):
             news first, then topics.txt) or "auto" (LLM idea from the niche).
 
     Returns:
-        (topic, screenshot_url, facts): topic None means "generate from niche".
+        (topic, screenshot_url, facts, facts_kind): topic None means "generate
+            from niche"; facts_kind is "news" for news stories and "guide" for
+            facts written in topics.txt.
     """
     from news import pick_news_story
     from topic_queue import next_topic
 
     def from_queue():
         entry = next_topic()
-        return (entry["topic"], entry["url"], None) if entry else None
+        return (entry["topic"], entry["url"], entry["facts"], "guide") if entry else None
 
     def from_news():
         story = pick_news_story()
-        return (story["topic"], story["url"], story["facts"]) if story else None
+        return (story["topic"], story["url"], story["facts"], "news") if story else None
 
     order = {"queue": [from_queue, from_news], "news": [from_news, from_queue]}.get(source, [])
     for pick in order:
@@ -54,7 +56,7 @@ def choose_youtube_topic(source: str):
             chosen = None
         if chosen:
             return chosen
-    return (None, None, None)
+    return (None, None, None, None)
 
 def main():
     """Main function to post content to Twitter or upload videos to YouTube.
@@ -130,9 +132,10 @@ def main():
                     acc["niche"],
                     acc["language"]
                 )
-                topic, screenshot_url, facts = choose_youtube_topic(topic_source)
+                topic, screenshot_url, facts, facts_kind = choose_youtube_topic(topic_source)
                 youtube.generate_video(
-                    tts, topic=topic, screenshot_url=screenshot_url, facts=facts
+                    tts, topic=topic, screenshot_url=screenshot_url, facts=facts,
+                    facts_kind=facts_kind,
                 )
                 upload_success = youtube.upload_video()
                 if upload_success:

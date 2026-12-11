@@ -2,9 +2,12 @@
 A plain-text queue of video topics, consumed top to bottom.
 
 Each non-empty line of the topics file (default: topics.txt in the project
-root) is one Short. Lines starting with # are comments. A line may end with
-" | https://..." to show a screenshot of that page in the video. Used topics
-are removed from the file and logged in .mp/used_topics.json.
+root) is one Short. Lines starting with # are comments. Optional fields follow
+the topic, separated by " | ":
+  - a URL ("https://..."): a screenshot of that page is shown in the video;
+  - "facts: first fact; second fact; ...": checked facts the script must stick
+    to (use it for anything the LLM may not know, like new model versions).
+Used topics are removed from the file and logged in .mp/used_topics.json.
 """
 import os
 import json
@@ -34,12 +37,33 @@ def remaining_topics() -> int:
         return sum(1 for line in file if line.strip() and not line.strip().startswith("#"))
 
 
+def parse_line(line: str) -> dict:
+    """
+    Splits a queue line into its topic, optional URL and optional facts.
+
+    Args:
+        line (str): "topic | https://... | facts: one; two" (fields after the topic optional).
+
+    Returns:
+        entry (dict): {"topic": str, "url": str | None, "facts": list[str]}
+    """
+    topic, *fields = [part.strip() for part in line.split("|")]
+    entry = {"topic": topic, "url": None, "facts": []}
+    for field in fields:
+        if field.lower().startswith("facts:"):
+            entry["facts"] = [f.strip() for f in field[6:].split(";") if f.strip()]
+        elif field:
+            entry["url"] = field
+    return entry
+
+
 def next_topic():
     """
     Takes the next topic off the queue.
 
     Returns:
-        topic (dict | None): {"topic": str, "url": str | None}, or None if empty.
+        topic (dict | None): {"topic": str, "url": str | None, "facts": list[str]},
+            or None if the queue is empty.
     """
     path = _topics_path()
     if not os.path.exists(path):
@@ -53,8 +77,7 @@ def next_topic():
         if not stripped or stripped.startswith("#"):
             continue
 
-        topic, _, url = stripped.partition("|")
-        entry = {"topic": topic.strip(), "url": url.strip() or None}
+        entry = parse_line(stripped)
 
         with open(path, "w") as file:
             file.writelines(lines[:index] + lines[index + 1:])

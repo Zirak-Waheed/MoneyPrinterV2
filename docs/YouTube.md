@@ -51,7 +51,7 @@ Prepared videos wait in `pending/` until they are scheduled. After a failed uplo
 
 `scripts/run_scheduled_short.sh <account_uuid> <ollama_model> <source>` generates and uploads one Short and is meant to be called from `crontab`. Output goes to `logs/youtube-cron.log`, and a lock prevents overlapping runs.
 
-- `queue` takes the next line of `topics.txt` (see `topics_file`). A line can end with ` | https://...` to open the video with a screenshot of that page, taken in a fresh, logged-out browser profile.
+- `queue` takes the next line of `topics.txt` (see `topics_file`). A line can end with ` | https://...` to open the video with a screenshot of that page, taken in a fresh, logged-out browser profile. A line can also carry checked facts, separated by semicolons: `topic | https://... | facts: Fact one; Fact two`. The script then uses only those facts for model names, versions, features, prices and plans; model versions that are not in the topic or facts are removed from the script, title and description.
 - `news` picks a recent AI story from public RSS feeds (`news_feeds`). Gemini (`gemini_text_model`, free text tier) chooses the story and extracts the facts the script must stick to, and the article is shown as a screenshot. Covered stories are remembered in `.mp/news_history.json`.
 - `auto` generates an idea from the account niche, as before.
 

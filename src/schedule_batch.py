@@ -199,10 +199,11 @@ def main() -> int:
         source = sources[index % len(sources)]
         info(f"\n===== Preparing Short {index + 1}/{args.count} (source: {source}) =====")
         try:
-            topic, screenshot_url, facts = choose_youtube_topic(source)
+            topic, screenshot_url, facts, facts_kind = choose_youtube_topic(source)
             youtube = YouTube(account["id"], account["nickname"], account["firefox_profile"],
                               account["niche"], account["language"], launch_browser=False)
-            youtube.generate_video(tts, topic=topic, screenshot_url=screenshot_url, facts=facts)
+            youtube.generate_video(tts, topic=topic, screenshot_url=screenshot_url, facts=facts,
+                                   facts_kind=facts_kind)
             park_video(youtube, account["id"])
             prepared.append(youtube)
             success(f"Prepared: {youtube.metadata['title']}")
